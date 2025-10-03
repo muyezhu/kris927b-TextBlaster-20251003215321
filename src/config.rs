@@ -23,6 +23,23 @@ pub struct PipelineConfig {
     pub pipeline: Vec<StepConfig>,
 }
 
+impl PipelineConfig {
+    /// Validates the entire pipeline configuration.
+    pub fn validate(&self) -> Result<()> {
+        for (i, step) in self.pipeline.iter().enumerate() {
+            step.validate().map_err(|e| {
+                PipelineError::ConfigError(format!(
+                    "Validation failed for step {} ({}): {}",
+                    i,
+                    step.name(),
+                    e
+                ))
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// Represents a single step in the processing pipeline.
 /// Uses Serde's externally tagged enum representation.
 #[derive(Deserialize, Debug, Clone)]
@@ -51,6 +68,32 @@ impl StepConfig {
             StepConfig::TokenCounter(_) => "TokenCounter", // Add cases for other StepConfig variants here
         }
     }
+
+    /// Validates the parameters of the specific step.
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            StepConfig::C4QualityFilter(params) => params.validate(),
+            StepConfig::GopherRepetitionFilter(params) => params.validate(),
+            StepConfig::GopherQualityFilter(params) => params.validate(),
+            StepConfig::C4BadWordsFilter(params) => params.validate(),
+            StepConfig::LanguageDetectionFilter(params) => params.validate(),
+            StepConfig::FineWebQualityFilter(params) => params.validate(),
+            StepConfig::TokenCounter(params) => params.validate(),
+        }
+    }
+}
+
+/// Helper function for validation of optional float values.
+fn validate_optional_ratio(value: Option<f64>, name: &str) -> Result<()> {
+    if let Some(v) = value {
+        if !(0.0..=1.0).contains(&v) {
+            return Err(PipelineError::ConfigError(format!(
+                "Parameter '{}' must be a ratio between 0.0 and 1.0, but got {}",
+                name, v
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Parameters for the C4QualityFilter.
@@ -68,6 +111,13 @@ pub struct C4QualityParams {
     pub filter_policy: bool,
 }
 
+impl C4QualityParams {
+    fn validate(&self) -> Result<()> {
+        // No specific validation needed for these parameters yet.
+        Ok(())
+    }
+}
+
 /// Parameters for the GopherRepetitionFilter.
 #[derive(Deserialize, Debug, Clone)]
 pub struct GopherRepetitionParams {
@@ -81,6 +131,33 @@ pub struct GopherRepetitionParams {
     pub top_n_grams: Vec<(usize, f64)>,
     #[serde(default)]
     pub dup_n_grams: Vec<(usize, f64)>,
+}
+
+impl GopherRepetitionParams {
+    fn validate(&self) -> Result<()> {
+        validate_optional_ratio(self.dup_line_frac, "dup_line_frac")?;
+        validate_optional_ratio(self.dup_para_frac, "dup_para_frac")?;
+        validate_optional_ratio(self.dup_line_char_frac, "dup_line_char_frac")?;
+        validate_optional_ratio(self.dup_para_char_frac, "dup_para_char_frac")?;
+
+        for (n, ratio) in &self.top_n_grams {
+            if !(0.0..=1.0).contains(ratio) {
+                return Err(PipelineError::ConfigError(format!(
+                    "Ratio for top_n_grams (n={}) must be between 0.0 and 1.0, but got {}",
+                    n, ratio
+                )));
+            }
+        }
+        for (n, ratio) in &self.dup_n_grams {
+            if !(0.0..=1.0).contains(ratio) {
+                return Err(PipelineError::ConfigError(format!(
+                    "Ratio for dup_n_grams (n={}) must be between 0.0 and 1.0, but got {}",
+                    n, ratio
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Parameters for the GopherQualityFilter.
@@ -100,6 +177,19 @@ pub struct GopherQualityParams {
     pub stop_words: Option<Vec<String>>,
 }
 
+impl GopherQualityParams {
+    fn validate(&self) -> Result<()> {
+        validate_optional_ratio(self.max_symbol_word_ratio, "max_symbol_word_ratio")?;
+        validate_optional_ratio(self.max_bullet_lines_ratio, "max_bullet_lines_ratio")?;
+        validate_optional_ratio(self.max_ellipsis_lines_ratio, "max_ellipsis_lines_ratio")?;
+        validate_optional_ratio(
+            self.max_non_alpha_words_ratio,
+            "max_non_alpha_words_ratio",
+        )?;
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct C4BadWordsParams {
     pub keep_fraction: f32,
@@ -110,11 +200,40 @@ pub struct C4BadWordsParams {
     pub cache_base_path: Option<std::path::PathBuf>,
 }
 
+impl C4BadWordsParams {
+    fn validate(&self) -> Result<()> {
+        if !(0.0..=1.0).contains(&self.keep_fraction) {
+            return Err(PipelineError::ConfigError(format!(
+                "Parameter 'keep_fraction' must be between 0.0 and 1.0, but got {}",
+                self.keep_fraction
+            )));
+        }
+        Ok(())
+    }
+}
+
 // Parameters for the LangaugeDetectionFilter
 #[derive(Deserialize, Debug, Clone)]
 pub struct LanguageDetectionParams {
     pub min_confidence: f64,
     pub allowed_languages: Vec<String>,
+}
+
+impl LanguageDetectionParams {
+    fn validate(&self) -> Result<()> {
+        if !(0.0..=1.0).contains(&self.min_confidence) {
+            return Err(PipelineError::ConfigError(format!(
+                "Parameter 'min_confidence' must be between 0.0 and 1.0, but got {}",
+                self.min_confidence
+            )));
+        }
+        if self.allowed_languages.is_empty() {
+            return Err(PipelineError::ConfigError(
+                "Parameter 'allowed_languages' cannot be empty.".to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 // Parameters for the FineWebQualityFilter (new filter based on Python logic).
@@ -130,14 +249,51 @@ pub struct FineWebQualityFilterParams {
     // pub language: String,
 }
 
+impl FineWebQualityFilterParams {
+    fn validate(&self) -> Result<()> {
+        if !(0.0..=1.0).contains(&self.line_punct_thr) {
+            return Err(PipelineError::ConfigError(format!(
+                "Parameter 'line_punct_thr' must be between 0.0 and 1.0, but got {}",
+                self.line_punct_thr
+            )));
+        }
+        if !(0.0..=1.0).contains(&self.short_line_thr) {
+            return Err(PipelineError::ConfigError(format!(
+                "Parameter 'short_line_thr' must be between 0.0 and 1.0, but got {}",
+                self.short_line_thr
+            )));
+        }
+        if !(0.0..=1.0).contains(&self.char_duplicates_ratio) {
+            return Err(PipelineError::ConfigError(format!(
+                "Parameter 'char_duplicates_ratio' must be between 0.0 and 1.0, but got {}",
+                self.char_duplicates_ratio
+            )));
+        }
+        if !(0.0..=1.0).contains(&self.new_line_ratio) {
+            return Err(PipelineError::ConfigError(format!(
+                "Parameter 'new_line_ratio' must be between 0.0 and 1.0, but got {}",
+                self.new_line_ratio
+            )));
+        }
+        Ok(())
+    }
+}
+
 // Parameters for the TokenCounter
 #[derive(Deserialize, Debug, Clone)]
 pub struct TokenCounterParams {
     pub tokenizer_name: String,
 }
 
+impl TokenCounterParams {
+    fn validate(&self) -> Result<()> {
+        // No specific validation needed for the tokenizer name as it's checked at runtime.
+        Ok(())
+    }
+}
+
 // {{ Add the new function to load pipeline configuration }}
-/// Loads and parses the pipeline configuration YAML file.
+/// Loads, parses, and validates the pipeline configuration YAML file.
 pub fn load_pipeline_config<P: AsRef<Path>>(config_path: P) -> Result<PipelineConfig> {
     let path_ref = config_path.as_ref();
     let config_content = fs::read_to_string(path_ref).map_err(|e| {
@@ -148,13 +304,19 @@ pub fn load_pipeline_config<P: AsRef<Path>>(config_path: P) -> Result<PipelineCo
         ))
     })?;
 
-    serde_yaml::from_str(&config_content).map_err(|e| {
+    // Deserialize first, then validate.
+    let pipeline_config: PipelineConfig = serde_yaml::from_str(&config_content).map_err(|e| {
         PipelineError::ConfigError(format!(
             "Failed to parse pipeline config YAML from '{}': {}",
             path_ref.display(),
             e
         ))
-    })
+    })?;
+
+    // Perform logical validation.
+    pipeline_config.validate()?;
+
+    Ok(pipeline_config)
 }
 
 // {{ Add unit tests for load_pipeline_config }}
@@ -308,5 +470,83 @@ pipeline: []
         );
         let config = config_result.unwrap();
         assert!(config.pipeline.is_empty());
+    }
+
+    #[test]
+    fn test_invalid_ratio_in_gopher_repetition_filter() {
+        let yaml_content = r#"
+pipeline:
+  - type: GopherRepetitionFilter
+    dup_line_frac: 1.5 # Invalid ratio
+        "#;
+        let temp_file = create_temp_config_file(yaml_content);
+        let result = load_pipeline_config(temp_file.path());
+        assert!(result.is_err());
+        match result.err().unwrap() {
+            PipelineError::ConfigError(msg) => {
+                assert!(msg.contains("Validation failed for step 0 (GopherRepetitionFilter)"));
+                assert!(msg.contains("must be a ratio between 0.0 and 1.0"));
+            }
+            _ => panic!("Expected ConfigError for invalid ratio"),
+        }
+    }
+
+    #[test]
+    fn test_invalid_ratio_in_gopher_quality_filter() {
+        let yaml_content = r#"
+pipeline:
+  - type: GopherQualityFilter
+    max_symbol_word_ratio: -0.1 # Invalid ratio
+        "#;
+        let temp_file = create_temp_config_file(yaml_content);
+        let result = load_pipeline_config(temp_file.path());
+        assert!(result.is_err());
+        match result.err().unwrap() {
+            PipelineError::ConfigError(msg) => {
+                assert!(msg.contains("Validation failed for step 0 (GopherQualityFilter)"));
+                assert!(msg.contains("must be a ratio between 0.0 and 1.0"));
+            }
+            _ => panic!("Expected ConfigError for invalid ratio"),
+        }
+    }
+
+    #[test]
+    fn test_invalid_confidence_in_language_detection() {
+        let yaml_content = r#"
+pipeline:
+  - type: LanguageDetectionFilter
+    min_confidence: 1.01
+    allowed_languages: ["en", "fr"]
+        "#;
+        let temp_file = create_temp_config_file(yaml_content);
+        let result = load_pipeline_config(temp_file.path());
+        assert!(result.is_err());
+        match result.err().unwrap() {
+            PipelineError::ConfigError(msg) => {
+                assert!(msg.contains("Validation failed for step 0 (LanguageDetectionFilter)"));
+                assert!(msg.contains("must be between 0.0 and 1.0"));
+            }
+            _ => panic!("Expected ConfigError for invalid confidence"),
+        }
+    }
+
+    #[test]
+    fn test_empty_allowed_languages_in_language_detection() {
+        let yaml_content = r#"
+pipeline:
+  - type: LanguageDetectionFilter
+    min_confidence: 0.8
+    allowed_languages: [] # Invalid empty list
+        "#;
+        let temp_file = create_temp_config_file(yaml_content);
+        let result = load_pipeline_config(temp_file.path());
+        assert!(result.is_err());
+        match result.err().unwrap() {
+            PipelineError::ConfigError(msg) => {
+                assert!(msg.contains("Validation failed for step 0 (LanguageDetectionFilter)"));
+                assert!(msg.contains("cannot be empty"));
+            }
+            _ => panic!("Expected ConfigError for empty allowed languages"),
+        }
     }
 }
