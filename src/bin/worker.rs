@@ -6,6 +6,7 @@ use indicatif::{ProgressBar, ProgressStyle};
 use std::time::{Duration, Instant}; // Added for progress bar // Added for progress bar speed calculation
                                     // {{ Use the new load_pipeline_config function }}
 use TextBlaster::config::{load_pipeline_config, PipelineConfig, StepConfig}; // Added config imports and load_pipeline_config
+use TextBlaster::config_validation::{print_validation_results, validate_config_file, validate_pipeline_config}; // Added validation imports
 use TextBlaster::data_model::{ProcessingOutcome, TextDocument}; // Updated import
 use TextBlaster::error::{PipelineError, Result}; // Use the library's Result type
 use TextBlaster::executor::{PipelineExecutor, ProcessingStep};
@@ -72,6 +73,10 @@ struct Args {
     /// Optional: Port for the Prometheus metrics HTTP endpoint
     #[arg(long)]
     metrics_port: Option<u16>,
+
+    /// Only validate the configuration file and exit
+    #[arg(long)]
+    validate_config: bool,
 }
 
 // --- Prometheus Metrics (now imported from TextBlaster::utils::prometheus_metrics) ---
@@ -405,6 +410,36 @@ async fn main() -> Result<()> {
             PipelineError::ConfigError(format!("Failed to initialize tracing subscriber: {}", e))
         })?;
 
+    info!("Worker starting.");
+    info!(
+        "Loading pipeline configuration from: {}",
+        args.pipeline_config.display()
+    );
+
+    // Load and validate the pipeline configuration
+    let (pipeline_config, validation_issues) = validate_config_file(&args.pipeline_config)?;
+    
+    // If --validate-config flag is set, only validate and exit
+    if args.validate_config {
+        print_validation_results(&validation_issues);
+        
+        // Exit with appropriate code
+        if validation_issues.iter().any(|i| i.severity == crate::config_validation::ValidationSeverity::Error) {
+            std::process::exit(1);
+        } else {
+            std::process::exit(0);
+        }
+    }
+
+    // Normal startup - still show validation results but continue if no errors
+    if !validation_issues.is_empty() {
+        println!("\nConfiguration validation results:");
+        print_validation_results(&validation_issues);
+        println!(); // Add blank line after validation results
+    } else {
+        info!("Configuration validation passed with no issues");
+    }
+
     // Setup Prometheus Metrics Endpoint
     if let Err(e) = setup_prometheus_metrics(args.metrics_port).await {
         error!("Failed to start Prometheus metrics endpoint: {}", e);
@@ -458,19 +493,13 @@ async fn main() -> Result<()> {
     });
     // --- End Progress Bar Setup ---
 
-    info!("Worker starting.");
-    info!(
-        "Loading pipeline configuration from: {}",
-        args.pipeline_config.display()
-    );
     info!(
         "Consuming from queue '{}', publishing outcomes to '{}' @ {}",
         args.task_queue, args.results_queue, args.amqp_addr
     );
     info!("Prefetch count: {}", args.prefetch_count);
 
-    // Load and parse the pipeline configuration
-    let pipeline_config: PipelineConfig = load_pipeline_config(&args.pipeline_config)?;
+    // Build the pipeline from configuration
     let pipeline_steps = build_pipeline_from_config(&pipeline_config)?;
     let executor = Arc::new(PipelineExecutor::new(pipeline_steps));
 

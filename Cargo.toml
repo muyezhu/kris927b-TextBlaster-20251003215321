@@ -37,6 +37,7 @@ tokio-executor-trait = "2.1"
 tokio-reactor-trait = "1.1"
 chrono = "0.4.41"
 serde_yaml = "0.9.34"
+colored = "2.1"
 whatlang = "0.16.4"
 anyhow = "1.0.98"
 tokenizers = { version = "0.21", features = ["http"] } # Specify version and add http feature
@@ -53,6 +54,10 @@ path = "src/bin/producer.rs"
 [[bin]]
 name = "worker"
 path = "src/bin/worker.rs"
+
+[[bin]]
+name = "validate_config"
+path = "src/bin/validate_config.rs"
 
 [dev-dependencies]
 tempfile = "3.19.1"

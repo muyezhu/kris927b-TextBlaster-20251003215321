@@ -4,6 +4,7 @@
 // Declare the modules that form the library's public API (or internal structure)
 // Using `pub mod` makes them accessible from the binaries using `use rust_data::module_name;`
 pub mod config;
+pub mod config_validation;
 pub mod data_model;
 pub mod error;
 pub mod executor;
