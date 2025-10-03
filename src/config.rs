@@ -157,6 +157,226 @@ pub fn load_pipeline_config<P: AsRef<Path>>(config_path: P) -> Result<PipelineCo
     })
 }
 
+/// Validates semantic correctness of a [`PipelineConfig`].
+///
+/// This performs additional checks beyond YAML parsing to ensure the
+/// configuration is usable at runtime.
+pub fn validate_pipeline_config(config: &PipelineConfig) -> Result<()> {
+    if config.pipeline.is_empty() {
+        return Err(PipelineError::ConfigError(
+            "Pipeline configuration must contain at least one step.".to_string(),
+        ));
+    }
+
+    let mut provided_capabilities: HashSet<&str> = HashSet::new();
+
+    for (index, step) in config.pipeline.iter().enumerate() {
+        match step {
+            StepConfig::C4QualityFilter(params) => {
+                if params.min_num_sentences == 0 {
+                    return Err(PipelineError::ConfigError(format!(
+                        "C4QualityFilter at position {} must require at least one sentence.",
+                        index
+                    )));
+                }
+                if params.min_words_per_line == 0 {
+                    return Err(PipelineError::ConfigError(format!(
+                        "C4QualityFilter at position {} must require at least one word per line.",
+                        index
+                    )));
+                }
+                if params.max_word_length == 0 {
+                    return Err(PipelineError::ConfigError(format!(
+                        "C4QualityFilter at position {} must specify a positive max_word_length.",
+                        index
+                    )));
+                }
+            }
+            StepConfig::GopherRepetitionFilter(params) => {
+                validate_fraction_option(params.dup_line_frac, index, "dup_line_frac")?;
+                validate_fraction_option(params.dup_para_frac, index, "dup_para_frac")?;
+                validate_fraction_option(params.dup_line_char_frac, index, "dup_line_char_frac")?;
+                validate_fraction_option(params.dup_para_char_frac, index, "dup_para_char_frac")?;
+
+                validate_ngram_thresholds(&params.top_n_grams, index, "top_n_grams")?;
+                validate_ngram_thresholds(&params.dup_n_grams, index, "dup_n_grams")?;
+            }
+            StepConfig::GopherQualityFilter(params) => {
+                validate_ordered_bounds(
+                    params.min_doc_words,
+                    params.max_doc_words,
+                    index,
+                    "min_doc_words",
+                    "max_doc_words",
+                )?;
+                validate_ordered_bounds(
+                    params.min_avg_word_length,
+                    params.max_avg_word_length,
+                    index,
+                    "min_avg_word_length",
+                    "max_avg_word_length",
+                )?;
+                validate_fraction_option(
+                    params.max_symbol_word_ratio,
+                    index,
+                    "max_symbol_word_ratio",
+                )?;
+                validate_fraction_option(
+                    params.max_bullet_lines_ratio,
+                    index,
+                    "max_bullet_lines_ratio",
+                )?;
+                validate_fraction_option(
+                    params.max_ellipsis_lines_ratio,
+                    index,
+                    "max_ellipsis_lines_ratio",
+                )?;
+                validate_fraction_option(
+                    params.max_non_alpha_words_ratio,
+                    index,
+                    "max_non_alpha_words_ratio",
+                )?;
+                if let Some(min_stop_words) = params.min_stop_words {
+                    if min_stop_words == 0 {
+                        return Err(PipelineError::ConfigError(format!(
+                            "GopherQualityFilter at position {} must require a positive min_stop_words if provided.",
+                            index
+                        )));
+                    }
+                }
+                if let Some(stop_words) = &params.stop_words {
+                    if stop_words.is_empty() {
+                        return Err(PipelineError::ConfigError(format!(
+                            "GopherQualityFilter at position {} provides an empty stop_words list.",
+                            index
+                        )));
+                    }
+                }
+            }
+            StepConfig::C4BadWordsFilter(params) => {
+                validate_fraction_value(params.keep_fraction as f64, index, "keep_fraction")?;
+                if params.default_language.trim().is_empty() {
+                    return Err(PipelineError::ConfigError(format!(
+                        "C4BadWordsFilter at position {} must specify a non-empty default_language.",
+                        index
+                    )));
+                }
+
+                if !provided_capabilities.contains("language_detection") {
+                    return Err(PipelineError::ConfigError(format!(
+                        "C4BadWordsFilter at position {} depends on LanguageDetectionFilter running earlier in the pipeline.",
+                        index
+                    )));
+                }
+            }
+            StepConfig::LanguageDetectionFilter(params) => {
+                if !(0.0..=1.0).contains(&params.min_confidence) {
+                    return Err(PipelineError::ConfigError(format!(
+                        "LanguageDetectionFilter at position {} must specify a min_confidence between 0.0 and 1.0.",
+                        index
+                    )));
+                }
+                if params.allowed_languages.is_empty() {
+                    return Err(PipelineError::ConfigError(format!(
+                        "LanguageDetectionFilter at position {} must include at least one allowed language.",
+                        index
+                    )));
+                }
+                provided_capabilities.insert("language_detection");
+            }
+            StepConfig::FineWebQualityFilter(params) => {
+                validate_fraction_value(params.line_punct_thr, index, "line_punct_thr")?;
+                validate_fraction_value(params.short_line_thr, index, "short_line_thr")?;
+                validate_fraction_value(
+                    params.char_duplicates_ratio,
+                    index,
+                    "char_duplicates_ratio",
+                )?;
+                validate_fraction_value(params.new_line_ratio, index, "new_line_ratio")?;
+                if params.short_line_length == 0 {
+                    return Err(PipelineError::ConfigError(format!(
+                        "FineWebQualityFilter at position {} must specify a positive short_line_length.",
+                        index
+                    )));
+                }
+                if let Some(stop_chars) = &params.stop_chars {
+                    if stop_chars.is_empty() {
+                        return Err(PipelineError::ConfigError(format!(
+                            "FineWebQualityFilter at position {} provides an empty stop_chars set.",
+                            index
+                        )));
+                    }
+                }
+            }
+            StepConfig::TokenCounter(params) => {
+                if params.tokenizer_name.trim().is_empty() {
+                    return Err(PipelineError::ConfigError(format!(
+                        "TokenCounter at position {} must specify a tokenizer_name.",
+                        index
+                    )));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_fraction_option(value: Option<f64>, index: usize, field_name: &str) -> Result<()> {
+    if let Some(actual) = value {
+        validate_fraction_value(actual, index, field_name)?;
+    }
+    Ok(())
+}
+
+fn validate_fraction_value(value: f64, index: usize, field_name: &str) -> Result<()> {
+    if !(0.0..=1.0).contains(&value) {
+        return Err(PipelineError::ConfigError(format!(
+            "{} at position {} must be between 0.0 and 1.0 (inclusive).",
+            field_name, index
+        )));
+    }
+    Ok(())
+}
+
+fn validate_ordered_bounds<T>(
+    min: Option<T>,
+    max: Option<T>,
+    index: usize,
+    min_name: &str,
+    max_name: &str,
+) -> Result<()>
+where
+    T: PartialOrd + Copy + std::fmt::Display,
+{
+    if let (Some(min_value), Some(max_value)) = (min, max) {
+        if min_value > max_value {
+            return Err(PipelineError::ConfigError(format!(
+                "{} (value: {}) cannot be greater than {} (value: {}) for step at position {}.",
+                min_name, min_value, max_name, max_value, index
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_ngram_thresholds(
+    entries: &[(usize, f64)],
+    index: usize,
+    field_name: &str,
+) -> Result<()> {
+    for (i, (length, threshold)) in entries.iter().enumerate() {
+        if *length == 0 {
+            return Err(PipelineError::ConfigError(format!(
+                "{}[{}] in step at position {} must have an n-gram length greater than zero.",
+                field_name, i, index
+            )));
+        }
+        validate_fraction_value(*threshold, index, &format!("{}[{}]", field_name, i))?;
+    }
+    Ok(())
+}
+
 // {{ Add unit tests for load_pipeline_config }}
 #[cfg(test)]
 mod tests {
@@ -308,5 +528,94 @@ pipeline: []
         );
         let config = config_result.unwrap();
         assert!(config.pipeline.is_empty());
+    }
+
+    fn build_language_detection_step() -> StepConfig {
+        StepConfig::LanguageDetectionFilter(LanguageDetectionParams {
+            min_confidence: 0.8,
+            allowed_languages: vec!["eng".to_string()],
+        })
+    }
+
+    fn build_c4_badwords_step() -> StepConfig {
+        StepConfig::C4BadWordsFilter(C4BadWordsParams {
+            keep_fraction: 0.1,
+            fail_on_missing_language: true,
+            seed: None,
+            default_language: "eng".to_string(),
+            cache_base_path: None,
+        })
+    }
+
+    #[test]
+    fn test_validate_pipeline_config_success() {
+        let config = PipelineConfig {
+            pipeline: vec![
+                build_language_detection_step(),
+                build_c4_badwords_step(),
+                StepConfig::TokenCounter(TokenCounterParams {
+                    tokenizer_name: "bert-base-uncased".to_string(),
+                }),
+            ],
+        };
+
+        let result = validate_pipeline_config(&config);
+        assert!(
+            result.is_ok(),
+            "Validation should pass for a valid pipeline"
+        );
+    }
+
+    #[test]
+    fn test_validate_pipeline_config_empty_pipeline_fails() {
+        let config = PipelineConfig { pipeline: vec![] };
+
+        let result = validate_pipeline_config(&config);
+        assert!(result.is_err());
+        match result.err().unwrap() {
+            PipelineError::ConfigError(msg) => {
+                assert!(msg.contains("at least one step"));
+            }
+            other => panic!("Unexpected error: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_validate_pipeline_config_missing_dependency() {
+        let config = PipelineConfig {
+            pipeline: vec![build_c4_badwords_step()],
+        };
+
+        let result = validate_pipeline_config(&config);
+        assert!(result.is_err());
+        match result.err().unwrap() {
+            PipelineError::ConfigError(msg) => {
+                assert!(msg.contains("LanguageDetectionFilter"));
+            }
+            other => panic!("Unexpected error: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_validate_pipeline_config_invalid_fraction() {
+        let config = PipelineConfig {
+            pipeline: vec![StepConfig::GopherRepetitionFilter(GopherRepetitionParams {
+                dup_line_frac: Some(1.5),
+                dup_para_frac: None,
+                dup_line_char_frac: None,
+                dup_para_char_frac: None,
+                top_n_grams: vec![],
+                dup_n_grams: vec![],
+            })],
+        };
+
+        let result = validate_pipeline_config(&config);
+        assert!(result.is_err());
+        match result.err().unwrap() {
+            PipelineError::ConfigError(msg) => {
+                assert!(msg.contains("dup_line_frac"));
+            }
+            other => panic!("Unexpected error: {:?}", other),
+        }
     }
 }

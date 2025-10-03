@@ -5,7 +5,9 @@ use futures::StreamExt; // For processing the consumer stream
 use indicatif::{ProgressBar, ProgressStyle};
 use std::time::{Duration, Instant}; // Added for progress bar // Added for progress bar speed calculation
                                     // {{ Use the new load_pipeline_config function }}
-use TextBlaster::config::{load_pipeline_config, PipelineConfig, StepConfig}; // Added config imports and load_pipeline_config
+use TextBlaster::config::{
+    load_pipeline_config, validate_pipeline_config, PipelineConfig, StepConfig,
+}; // Added config imports and load_pipeline_config
 use TextBlaster::data_model::{ProcessingOutcome, TextDocument}; // Updated import
 use TextBlaster::error::{PipelineError, Result}; // Use the library's Result type
 use TextBlaster::executor::{PipelineExecutor, ProcessingStep};
@@ -68,6 +70,10 @@ struct Args {
     /// Path to the pipeline configuration YAML file.
     #[arg(short = 'c', long, default_value = "config/pipeline_config.yaml")]
     pipeline_config: PathBuf,
+
+    /// Validate the pipeline configuration and exit.
+    #[arg(long)]
+    validate_config: bool,
 
     /// Optional: Port for the Prometheus metrics HTTP endpoint
     #[arg(long)]
@@ -405,6 +411,20 @@ async fn main() -> Result<()> {
             PipelineError::ConfigError(format!("Failed to initialize tracing subscriber: {}", e))
         })?;
 
+    let pipeline_config: PipelineConfig = load_pipeline_config(&args.pipeline_config)?;
+    validate_pipeline_config(&pipeline_config)?;
+    info!(
+        "Validated pipeline configuration from: {}",
+        args.pipeline_config.display()
+    );
+
+    if args.validate_config {
+        info!(
+            "--validate-config flag supplied; configuration is valid. Exiting without starting the worker."
+        );
+        return Ok(());
+    }
+
     // Setup Prometheus Metrics Endpoint
     if let Err(e) = setup_prometheus_metrics(args.metrics_port).await {
         error!("Failed to start Prometheus metrics endpoint: {}", e);
@@ -469,8 +489,6 @@ async fn main() -> Result<()> {
     );
     info!("Prefetch count: {}", args.prefetch_count);
 
-    // Load and parse the pipeline configuration
-    let pipeline_config: PipelineConfig = load_pipeline_config(&args.pipeline_config)?;
     let pipeline_steps = build_pipeline_from_config(&pipeline_config)?;
     let executor = Arc::new(PipelineExecutor::new(pipeline_steps));
 
