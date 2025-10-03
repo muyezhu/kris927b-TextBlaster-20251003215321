@@ -2,6 +2,7 @@
 
 pub mod filters;
 pub mod readers;
+pub mod token;
 pub mod writers;
 
 // Potentially other pipeline related items, traits, etc.
