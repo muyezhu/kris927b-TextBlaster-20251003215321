@@ -23,6 +23,23 @@ pub struct PipelineConfig {
     pub pipeline: Vec<StepConfig>,
 }
 
+impl PipelineConfig {
+    /// Validates the entire pipeline configuration.
+    pub fn validate(&self) -> Result<()> {
+        for (i, step) in self.pipeline.iter().enumerate() {
+            step.validate().map_err(|e| {
+                PipelineError::ConfigError(format!(
+                    "Validation failed for step {} ({}): {}",
+                    i,
+                    step.name(),
+                    e
+                ))
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// Represents a single step in the processing pipeline.
 /// Uses Serde's externally tagged enum representation.
 #[derive(Deserialize, Debug, Clone)]
@@ -51,6 +68,57 @@ impl StepConfig {
             StepConfig::TokenCounter(_) => "TokenCounter", // Add cases for other StepConfig variants here
         }
     }
+
+    /// Validates the parameters of the specific step.
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            StepConfig::C4QualityFilter(params) => params.validate(),
+            StepConfig::GopherRepetitionFilter(params) => params.validate(),
+            StepConfig::GopherQualityFilter(params) => params.validate(),
+            StepConfig::C4BadWordsFilter(params) => params.validate(),
+            StepConfig::LanguageDetectionFilter(params) => params.validate(),
+            StepConfig::FineWebQualityFilter(params) => params.validate(),
+            StepConfig::TokenCounter(params) => params.validate(),
+        }
+    }
+}
+
+/// Helper functions for validation of optional float values.
+fn validate_optional_ratio(value: Option<f64>, name: &str) -> Result<()> {
+    if let Some(v) = value {
+        validate_ratio(v, name)?; 
+    }
+    Ok(())
+}
+
+fn validate_ratio(value: f64, name: &str) -> Result<()> {
+    if !(0.0..=1.0).contains(&value) {
+        return Err(PipelineError::ConfigError(format!(
+            "Parameter '{}' must be between 0.0 and 1.0 (inclusive), but got {}.",
+            name, value
+        )));
+    }
+    Ok(())
+}
+
+fn validate_ordered_bounds<T>(
+    min: Option<T>,
+    max: Option<T>,
+    min_name: &str,
+    max_name: &str,
+) -> Result<()>
+where
+    T: PartialOrd + Copy + std::fmt::Display,
+{
+    if let (Some(min_value), Some(max_value)) = (min, max) {
+        if min_value > max_value {
+            return Err(PipelineError::ConfigError(format!(
+                "{} (value: {}) cannot be greater than {} (value: {}).",
+                min_name, min_value, max_name, max_value
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Parameters for the C4QualityFilter.
@@ -68,6 +136,27 @@ pub struct C4QualityParams {
     pub filter_policy: bool,
 }
 
+impl C4QualityParams {
+    fn validate(&self) -> Result<()> {
+        if self.min_num_sentences <= 0 {
+            return Err(PipelineError::ConfigError(format!(
+                "C4QualityFilter must require at least one sentence."
+            )));
+        }
+        if self.min_words_per_line <= 0 {
+            return Err(PipelineError::ConfigError(format!(
+                "C4QualityFilter must require at least one word per line."
+            )));
+        }
+        if self.max_word_length <= 0 {
+            return Err(PipelineError::ConfigError(format!(
+                "C4QualityFilter must specify a positive max_word_length."
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Parameters for the GopherRepetitionFilter.
 #[derive(Deserialize, Debug, Clone)]
 pub struct GopherRepetitionParams {
@@ -81,6 +170,41 @@ pub struct GopherRepetitionParams {
     pub top_n_grams: Vec<(usize, f64)>,
     #[serde(default)]
     pub dup_n_grams: Vec<(usize, f64)>,
+}
+
+impl GopherRepetitionParams {
+    fn validate(&self) -> Result<()> {
+        validate_optional_ratio( 
+            self.dup_line_frac, 
+            "dup_line_frac"
+        )?;
+        validate_optional_ratio( 
+            self.dup_para_frac, 
+            "dup_para_frac"
+        )?;
+        validate_optional_ratio( 
+            self.dup_line_char_frac, 
+            "dup_line_char_frac"
+        )?;
+        validate_optional_ratio( 
+            self.dup_para_char_frac, 
+            "dup_para_char_frac"
+        )?;
+
+        for (n, ratio) in &self.top_n_grams {
+            validate_ratio(
+                *ratio, 
+                &format!("top_n_grams (n={})",n)
+            )?;
+        }
+        for (n, ratio) in &self.dup_n_grams {
+            validate_ratio( 
+                *ratio, 
+                &format!("dup_n_grams (n={})",n)
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// Parameters for the GopherQualityFilter.
@@ -100,6 +224,54 @@ pub struct GopherQualityParams {
     pub stop_words: Option<Vec<String>>,
 }
 
+impl GopherQualityParams {
+    fn validate(&self) -> Result<()> {
+        validate_optional_ratio( 
+            self.max_symbol_word_ratio, 
+            "max_symbol_word_ratio"
+        )?;
+        validate_optional_ratio( 
+            self.max_bullet_lines_ratio, 
+            "max_bullet_lines_ratio"
+        )?;
+        validate_optional_ratio( 
+            self.max_ellipsis_lines_ratio, 
+            "max_ellipsis_lines_ratio"
+        )?;
+        validate_optional_ratio( 
+            self.max_non_alpha_words_ratio,
+            "max_non_alpha_words_ratio",
+        )?;
+        validate_ordered_bounds(
+            self.min_doc_words,
+            self.max_doc_words,
+            "min_doc_words",
+            "max_doc_words",
+        )?;
+        validate_ordered_bounds(
+            self.min_avg_word_length,
+            self.max_avg_word_length,
+            "min_avg_word_length",
+            "max_avg_word_length",
+        )?;
+        if let Some(min_stop_words) = self.min_stop_words {
+            if min_stop_words == 0 {
+                return Err(PipelineError::ConfigError(format!(
+                    "GopherQualityFilter must require a positive min_stop_words if provided."
+                )));
+            }
+        }
+        if let Some(stop_words) = &self.stop_words {
+            if stop_words.is_empty() {
+                return Err(PipelineError::ConfigError(format!(
+                    "GopherQualityFilter provides an empty stop_words list."
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct C4BadWordsParams {
     pub keep_fraction: f32,
@@ -110,11 +282,35 @@ pub struct C4BadWordsParams {
     pub cache_base_path: Option<std::path::PathBuf>,
 }
 
+impl C4BadWordsParams {
+    fn validate(&self) -> Result<()> {
+        validate_ratio(self.keep_fraction as f64, "keep_fraction")?;
+        if self.default_language.trim().is_empty() {
+            return Err(PipelineError::ConfigError(format!(
+                "C4BadWordsFilter must specify a non-empty default_language."
+            )));
+        }
+        Ok(())
+    }
+}
+
 // Parameters for the LangaugeDetectionFilter
 #[derive(Deserialize, Debug, Clone)]
 pub struct LanguageDetectionParams {
     pub min_confidence: f64,
     pub allowed_languages: Vec<String>,
+}
+
+impl LanguageDetectionParams {
+    fn validate(&self) -> Result<()> {
+        validate_ratio(self.min_confidence, "min_confidence")?;
+        if self.allowed_languages.is_empty() {
+            return Err(PipelineError::ConfigError(format!(
+                "LanguageDetectionFilter parameter 'allowed_languages' cannot be empty."
+            )));
+        }
+        Ok(())
+    }
 }
 
 // Parameters for the FineWebQualityFilter (new filter based on Python logic).
@@ -130,14 +326,47 @@ pub struct FineWebQualityFilterParams {
     // pub language: String,
 }
 
+impl FineWebQualityFilterParams {
+    fn validate(&self) -> Result<()> {
+        validate_ratio(self.line_punct_thr, "line_punct_thr")?;
+        validate_ratio(self.short_line_thr, "short_line_thr")?;
+        validate_ratio(self.char_duplicates_ratio,"char_duplicates_ratio")?;
+        validate_ratio(self.new_line_ratio, "new_line_ratio")?;
+        if self.short_line_length <= 0 {
+            return Err(PipelineError::ConfigError(format!(
+                "FineWebQualityFilter must specify a positive short_line_length."
+            )));
+        }
+        if let Some(stop_chars) = &self.stop_chars {
+            if stop_chars.is_empty() {
+                return Err(PipelineError::ConfigError(format!(
+                    "FineWebQualityFilter provides an empty stop_chars set."
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 // Parameters for the TokenCounter
 #[derive(Deserialize, Debug, Clone)]
 pub struct TokenCounterParams {
     pub tokenizer_name: String,
 }
 
+impl TokenCounterParams {
+    fn validate(&self) -> Result<()> {
+        if self.tokenizer_name.trim().is_empty() {
+            return Err(PipelineError::ConfigError(format!(
+                "TokenCounter must specify a tokenizer_name."
+            )));
+        }
+        Ok(())
+    }
+}
+
 // {{ Add the new function to load pipeline configuration }}
-/// Loads and parses the pipeline configuration YAML file.
+/// Loads, parses, and validates the pipeline configuration YAML file.
 pub fn load_pipeline_config<P: AsRef<Path>>(config_path: P) -> Result<PipelineConfig> {
     let path_ref = config_path.as_ref();
     let config_content = fs::read_to_string(path_ref).map_err(|e| {
@@ -148,13 +377,19 @@ pub fn load_pipeline_config<P: AsRef<Path>>(config_path: P) -> Result<PipelineCo
         ))
     })?;
 
-    serde_yaml::from_str(&config_content).map_err(|e| {
+    // Deserialize first, then validate.
+    let pipeline_config: PipelineConfig = serde_yaml::from_str(&config_content).map_err(|e| {
         PipelineError::ConfigError(format!(
             "Failed to parse pipeline config YAML from '{}': {}",
             path_ref.display(),
             e
         ))
-    })
+    })?;
+
+    // Perform logical validation.
+    pipeline_config.validate()?;
+
+    Ok(pipeline_config)
 }
 
 // {{ Add unit tests for load_pipeline_config }}

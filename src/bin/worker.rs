@@ -72,6 +72,10 @@ struct Args {
     /// Optional: Port for the Prometheus metrics HTTP endpoint
     #[arg(long)]
     metrics_port: Option<u16>,
+
+    /// If set, validates the configuration and exits without running the worker.
+    #[arg(long)]
+    validate_config: bool,
 }
 
 // --- Prometheus Metrics (now imported from TextBlaster::utils::prometheus_metrics) ---
@@ -469,8 +473,36 @@ async fn main() -> Result<()> {
     );
     info!("Prefetch count: {}", args.prefetch_count);
 
-    // Load and parse the pipeline configuration
-    let pipeline_config: PipelineConfig = load_pipeline_config(&args.pipeline_config)?;
+    // Load and parse the pipeline configuration.
+    // This now includes schema and logical validation.
+    let pipeline_config = match load_pipeline_config(&args.pipeline_config) {
+        Ok(config) => config,
+        Err(e) => {
+            // Use tracing `error!` for consistency, which will go to the configured log files/console.
+            error!(
+                "Failed to load or validate configuration from '{}': {}",
+                args.pipeline_config.display(),
+                e
+            );
+            // Stop the progress bar before exiting on error.
+            pb.finish_with_message("Configuration validation failed.");
+            progress_updater_handle.abort();
+            return Err(e);
+        }
+    };
+
+    // If the --validate-config flag is set, we print a success message and exit.
+    if args.validate_config {
+        // The progress bar might have been spinning, so we'll clear it and print our message.
+        pb.finish_with_message(format!(
+            "Configuration file '{}' is valid.",
+            args.pipeline_config.display()
+        ));
+        progress_updater_handle.abort(); // Stop the updater task.
+        info!("Configuration validation successful. Exiting as requested by --validate-config flag.");
+        return Ok(()); // Exit gracefully.
+    }
+
     let pipeline_steps = build_pipeline_from_config(&pipeline_config)?;
     let executor = Arc::new(PipelineExecutor::new(pipeline_steps));
 
