@@ -26,28 +26,27 @@ pub struct PipelineConfig {
 /// Represents a single step in the processing pipeline.
 /// Uses Serde's externally tagged enum representation.
 #[derive(Deserialize, Debug, Clone)]
-#[serde(tag = "type")] // The 'type' field in YAML determines which variant
+#[serde(tag = "type")]
 pub enum StepConfig {
     C4QualityFilter(C4QualityParams),
     GopherRepetitionFilter(GopherRepetitionParams),
     GopherQualityFilter(GopherQualityParams),
-    C4BadWordsFilter(C4BadWordsParams), // New
+    C4BadWordsFilter(C4BadWordsParams),
     LanguageDetectionFilter(LanguageDetectionParams),
-    FineWebQualityFilter(FineWebQualityFilterParams), // Renamed and new params struct
-                                                      // Add other filter/step types here as needed
+    FineWebQualityFilter(FineWebQualityFilterParams),
+    TokenCounter(TokenCounterParams),
 }
 
 impl StepConfig {
-    /// Returns a string slice representing the name of the step type.
     pub fn name(&self) -> &'static str {
         match self {
             StepConfig::C4QualityFilter(_) => "C4QualityFilter",
             StepConfig::GopherRepetitionFilter(_) => "GopherRepetitionFilter",
             StepConfig::GopherQualityFilter(_) => "GopherQualityFilter",
-            StepConfig::C4BadWordsFilter(_) => "C4BadWordsFilter", // New
+            StepConfig::C4BadWordsFilter(_) => "C4BadWordsFilter",
             StepConfig::LanguageDetectionFilter(_) => "LanguageDetectionFilter",
-            StepConfig::FineWebQualityFilter(_) => "FineWebQualityFilter", // Renamed
-                                                                           // Add cases for other StepConfig variants here
+            StepConfig::FineWebQualityFilter(_) => "FineWebQualityFilter",
+            StepConfig::TokenCounter(_) => "TokenCounter",
         }
     }
 }
@@ -121,15 +120,18 @@ pub struct LanguageDetectionParams {
 pub struct FineWebQualityFilterParams {
     pub line_punct_thr: f64,
     pub line_punct_exclude_zero: bool,
-    pub stop_chars: Option<HashSet<char>>, // Will be converted to HashSet<char> in setup
+    pub stop_chars: Option<HashSet<char>>,
     pub short_line_thr: f64,
-    pub short_line_length: usize, // serde will handle u64 -> usize if value fits
+    pub short_line_length: usize,
     pub char_duplicates_ratio: f64,
     pub new_line_ratio: f64,
     pub language: String,
 }
 
-// {{ Add the new function to load pipeline configuration }}
+#[derive(Deserialize, Debug, Clone)]
+pub struct TokenCounterParams {
+    pub tokenizer: String,
+}
 /// Loads and parses the pipeline configuration YAML file.
 pub fn load_pipeline_config<P: AsRef<Path>>(config_path: P) -> Result<PipelineConfig> {
     let path_ref = config_path.as_ref();

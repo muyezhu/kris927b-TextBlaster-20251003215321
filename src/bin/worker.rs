@@ -29,6 +29,7 @@ use TextBlaster::pipeline::filters::{
     GopherRepetitionFilter,
     LanguageDetectionFilter,
 };
+use TextBlaster::pipeline::token::TokenCounter;
 use TextBlaster::utils::prometheus_metrics::*;
 use TextBlaster::utils::utils::{connect_rabbitmq, setup_prometheus_metrics}; // Using shared setup_prometheus_metrics // Import shared metrics
 
@@ -84,10 +85,10 @@ fn build_pipeline_from_config(config: &PipelineConfig) -> Result<Vec<Box<dyn Pro
         let step_span = info_span!("pipeline_step", index = i, type = step_config.name());
         let _enter = step_span.enter();
 
-        let step: Box<dyn ProcessingStep> = match step_config {
+        let step_result: Result<Box<dyn ProcessingStep>> = match step_config {
             StepConfig::C4QualityFilter(params) => {
                 debug!(params = ?params, "Adding C4QualityFilter");
-                Box::new(C4QualityFilter::new(
+                Ok(Box::new(C4QualityFilter::new(
                     params.split_paragraph,
                     params.remove_citations,
                     params.filter_no_terminal_punct,
@@ -98,22 +99,22 @@ fn build_pipeline_from_config(config: &PipelineConfig) -> Result<Vec<Box<dyn Pro
                     params.filter_javascript,
                     params.filter_curly_bracket,
                     params.filter_policy,
-                ))
+                )))
             }
             StepConfig::GopherRepetitionFilter(params) => {
                 debug!(params = ?params, "Adding GopherRepetitionFilter");
-                Box::new(GopherRepetitionFilter::new(
+                Ok(Box::new(GopherRepetitionFilter::new(
                     params.dup_line_frac,
                     params.dup_para_frac,
                     params.dup_line_char_frac,
                     params.dup_para_char_frac,
                     params.top_n_grams.clone(), // Clone the vec
                     params.dup_n_grams.clone(), // Clone the vec
-                ))
+                )))
             }
             StepConfig::GopherQualityFilter(params) => {
                 debug!(params = ?params, "Adding GopherQualityFilter");
-                Box::new(GopherQualityFilter::new(
+                Ok(Box::new(GopherQualityFilter::new(
                     params.min_doc_words,
                     params.max_doc_words,
                     params.min_avg_word_length,
@@ -124,24 +125,24 @@ fn build_pipeline_from_config(config: &PipelineConfig) -> Result<Vec<Box<dyn Pro
                     params.max_non_alpha_words_ratio,
                     params.min_stop_words,
                     params.stop_words.clone(), // Clone the Option<Vec<String>>
-                ))
+                )))
             }
             StepConfig::LanguageDetectionFilter(params) => {
                 debug!(params = ?params, "Adding LanguageDetectionFilter");
-                Box::new(LanguageDetectionFilter::new(
+                Ok(Box::new(LanguageDetectionFilter::new(
                     params.min_confidence,
                     params.allowed_languages.clone(),
-                ))
+                )))
             }
             StepConfig::C4BadWordsFilter(params) => {
                 debug!(params = ?params, "Adding C4BadWordsFilter");
-                Box::new(C4BadWordsFilter::new(params.clone()))
+                Ok(Box::new(C4BadWordsFilter::new(params.clone())))
             }
             StepConfig::FineWebQualityFilter(params) => {
                 // Updated variant name
                 debug!(params = ?params, "Adding FineWebQualityFilterImpl");
 
-                Box::new(FineWebQualityFilter::new(
+                Ok(Box::new(FineWebQualityFilter::new(
                     params.line_punct_thr,
                     params.line_punct_exclude_zero,
                     params.short_line_thr,
@@ -150,9 +151,14 @@ fn build_pipeline_from_config(config: &PipelineConfig) -> Result<Vec<Box<dyn Pro
                     params.new_line_ratio,
                     params.language.clone(),
                     params.stop_chars.clone(),
-                ))
+                )))
+            }
+            StepConfig::TokenCounter(params) => {
+                debug!(params = ?params, "Adding TokenCounter");
+                Ok(Box::new(TokenCounter::new(params.tokenizer.clone())?))
             }
         };
+        let step = step_result?;
         steps.push(step);
         info!("Added step: {}", step_config.name());
     }
